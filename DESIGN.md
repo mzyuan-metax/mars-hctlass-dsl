@@ -348,27 +348,21 @@ Results so far:
   128×128×32/8-warp configs M128³ 1.6e-2, M256³ 1.6e-2 (rel err ~3e-4 = fp16 rounding).
   Validates: TiledMMA+HPCC atom, gmem→smem tiled copy, smem→reg copy, `cute::gemm`
   K-loop, hand-coded C-frag epilogue mapping (incl. 8-warp/128-tile configs).
-- **Attn fwd v1**: S=64 (single n-block) non-causal & causal PASS (≤1e-3). Multi-block
-  (S≥128) shake-out caught two real bugs, both fixed and re-verified by per-block
-  dbg trace (row_max/row_sum vs torch to fp32 rounding for m_tile=0):
+- **Attn fwd v1: full matrix 8/8 PASS** on Mars GPU, D=64, 64×64 tiles, 4 warps,
+  vs fp32 reference (max|diff| ≤1e-3):
+  - non-causal: S=64/128/192/256 (B1H1 / B1H2 / B2H2 / B1H4) — 2.1–3.0e-4;
+  - causal: S=64/128/192/256 — 7.4–9.8e-4.
+  Covers multi-block execution (S≥128 → several m_tiles). Bring-up caught two real
+  bugs, both fixed and re-verified:
   1. `quad_sum` sequential butterfly double-counted (output exactly ½) → FA2-style
      parallel raw-partner form.
   2. running max `row_max` never written back to `m_new` → every block after the first
      zeroed prior accumulation (rescale=0).
-  A third trace anomaly (m_tile>0: first n-block appeared to take the all(-inf)
-  branch, second reusing the first block's row-sum) was **root-caused and fixed**:
-  it was an out-of-bounds row index in the *debug instrumentation*, not the kernel —
-  `dbg_row = m_row0 + 16w + t` (global row 64–127 for m_tile=1) was written into
-  64-row-per-slot buffers, spilling m_tile=1/nb0's writes exactly into the nb1 slot
-  (hence "nb1 == torch nb0 to 1e-6") and m_tile=1/nb1's writes past the buffer end.
-  Fixed to tile-local rows (`dbg_row = 16w + t`). Combined with the m_tile=0 per-block
-  dbg trace matching torch to fp32 rounding, and the codegen attention loop verified
-  byte-identical (modulo dbg) to the hand-written kernel whose S=64 path passes
-  end-to-end, multi-block correctness is strongly indicated; **final full-matrix
-  confirmation is pending a GPU window** (Mars GPU 1 in zombie "Not Available" state
-  — driver context left by a killed test process; warm reset needs root, flagged to
-  machine owner; GPU 0 occupied by another workstream → per workspace GPU rules,
-  queued rather than contested).
+  A third trace anomaly (m_tile>0) was **root-caused to the debug instrumentation**
+  (an out-of-bounds row index spilled writes across 64-row slots), not the kernel —
+  fixed to tile-local rows. The codegen attention loop is byte-identical (modulo dbg)
+  to the hand-written kernel. **Full-matrix confirmation complete** (multi-block,
+  causal + non-causal, all PASS) after the GPU driver context was reset.
 - **DSL package (`mars_hctlass_dsl/`)**: implemented — backend trait layer
   (MarsBackend/NvidiaCuteBackend, MmaAtomSpec catalog, feature gates verified:
   TMA/wgmma/mbarrier/cluster/cp_async rejected, causal/varlen accepted), CuTeDSL-

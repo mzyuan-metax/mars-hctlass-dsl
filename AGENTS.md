@@ -28,15 +28,15 @@ DSL (CuTeDSL 风格 Python)
 - DSL 包为纯 Python；参考 kernel 用 `htcc -x hpcc` 编译（Mars HTHPCC SDK）。
 - 真卡验证脚本：`prototype/mars_kernel_tests/{test_gemm_v1.py, test_attn_v1.py}`。
 - 端到端 demo：`prototype/demo_dsl.py`（codegen → htcc → GPU → torch 对拍）。
-- 验证状态（真卡，2026-12-22）：tiled NT-GEMM **6/6 PASS**（vs fp32 torch，rel ~3e-4）；
-  attention fwd D=64 causal+non-causal S=64 **PASS**（≤1e-3）。
+- 验证状态（真卡，2026-12-22/23）：tiled NT-GEMM **6/6 PASS**（vs fp32 torch，rel ~3e-4）；
+  attention fwd D=64 causal+non-causal **全矩阵 8/8 PASS**（S=64–256 含多块，≤1e-3）。
 
 ## 4. 已知限制 / 能力边界
 
 1. **性能上限为 FA2 级**：Mars 无 wgmma 异步流水 / TMA / mbarrier / warp-specialization /
    cluster；FA3/FA4 级特性硬件不可实现（DESIGN.md §1、§5 逐项核算）。
 2. fp8 在 htcore1000/1500 无内核（backend gate 拒绝）；head_dim 须为 16 的倍数（MMA atom 约束）。
-3. attention 全矩阵验证、D=128 / bf16 / varlen 档位、FA4 API 面为路线图后续项（DESIGN.md §8）。
+3. D=128 / bf16 / varlen 档位、FA4 API 面为路线图后续项（DESIGN.md §8）。
 4. `RemoteMarsRuntime` 需调用方提供 host（或 `MARS_HOST` 环境变量）；不含任何硬编码端点。
 
 ## 5. 相关技能

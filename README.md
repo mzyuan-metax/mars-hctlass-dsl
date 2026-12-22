@@ -25,13 +25,13 @@ CuTeDSL 风格的 Python 接口表达 tile 级 GEMM / flash-attention kernel，�
 - **C++ codegen**：生成针对 SDK `cute`+`hctlass` 的 kernel 源码（与已验证的 442 个 FA2-Mars
   kernel 同一套惯用法），经 `htcc -x hpcc` 编译为 `.so`，ctypes + torch stream 启动。
 - **参考 kernel（真卡验证）**：tiled NT-GEMM **6/6 正确**（vs fp32 torch，rel ~3e-4）；
-  single-head-dim-64 attention forward（causal + non-causal，S=64）**通过**。
+  attention forward（D=64，causal + non-causal，S=64–256 含多块）**全矩阵 8/8 通过**。
 - 完整设计文档：CuTeDSL 管线分析、ROCm 后端模式、op 映射表（25 行）、能力损失核算、路线图。
 
 **能力边界（诚实声明）**：
 - 性能上限为 **FA2 级**（Mars 无 wgmma 异步流水 / TMA / mbarrier / warp-specialization / cluster）；
   FA3/FA4 级特性在 Mars 硬件上**不可实现**（设计文档 §1、§5 有逐项核算）。
-- attention 全矩阵验证、D=128 / bf16 / varlen 档位等为路线图后续项（DESIGN.md §8）。
+- D=128 / bf16 / varlen 档位、FA4 API 面等为路线图后续项（DESIGN.md §8）。
 
 ## 编译
 
@@ -53,7 +53,7 @@ htcc -x hpcc -O2 -std=c++17 --compiler-options -fPIC -w \
 | kernel | 结果 | 对照 |
 |---|---|---|
 | tiled NT-GEMM（M64N64K64 … M256N256K256，4-warp/8-warp） | **6/6 PASS** | vs fp32 torch，max\|diff\| ≤1.6e-2，rel ~3e-4（fp16 舍入） |
-| attention fwd D=64（causal + non-causal，S=64） | **PASS**（≤1e-3） | vs fp32 参考 |
+| attention fwd D=64（causal + non-causal，S=64–256 含多块） | **全矩阵 8/8 PASS**（≤1e-3） | vs fp32 参考 |
 
 验证脚本：`prototype/mars_kernel_tests/{test_gemm_v1.py, test_attn_v1.py}`。
 
