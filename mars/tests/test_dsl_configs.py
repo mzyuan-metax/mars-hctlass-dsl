@@ -2,7 +2,7 @@
 """test_dsl_configs.py — extended DSL config validation (run ON Mars).
 
 Configs beyond the demo_dsl.py baseline (64x64 D=64 fp16/bf16).  The gate
-matrix these configs sit behind is documented in docs/API_COVERAGE.md:
+matrix these configs sit behind is documented in mars/reports/API_COVERAGE.md:
 
   GEMM  128x128x32, 8 warps, fp16     (large tile; mirrors hand gemm_v1 8w)
   Attn  64x64  D=128, 4 warps, fp16   (head_dim 128, smem 56KB)

@@ -2,7 +2,7 @@
 
 > 本文档枚举 `mars_hctlass_dsl` DSL 包的**支持 API**（含签名级说明、参数约束、
 > 到 hctlass/cute C++ 的映射）与**不支持的 API/特性**（含硬件/工程原因与门禁行为）。
-> 架构背景见 [DESIGN.md](../DESIGN.md)；性能实测见 [docs/PERFORMANCE.md](PERFORMANCE.md)。
+> 架构背景见 [DESIGN.md](../../DESIGN.md)；性能实测见 [PERFORMANCE.md](PERFORMANCE.md)。
 > 门禁行为由 `prototype/mars_kernel_tests/test_gates.py` 验证（105/105，本地 + 真卡）。
 
 ## 0. 覆盖速览

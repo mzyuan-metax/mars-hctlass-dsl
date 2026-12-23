@@ -2,7 +2,7 @@
 
 > Mars GPU 真机实测（`htcc -O2`，SDK cute/hctlass，hcPyTorch harness）。
 > 所有数字来自 **DSL 全链路构建**（gates → codegen → htcc → .so → ctypes 启动），
-> 非手写 kernel 代打。API 覆盖与门禁见 [docs/API_COVERAGE.md](API_COVERAGE.md)。
+> 非手写 kernel 代打。API 覆盖与门禁见 [API_COVERAGE.md](API_COVERAGE.md)。
 > 复现命令见 §6。
 
 ## 0. 摘要
