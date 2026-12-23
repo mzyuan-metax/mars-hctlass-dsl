@@ -105,27 +105,64 @@ class KernelSpec:
         self._validated = True
 
 
+def _unsupported_reason(backend: Backend, feature: str) -> str:
+    """Why `feature` is not implementable (hardware vs roadmap vs unknown)."""
+    caps = backend.capabilities()
+    if feature in caps and not caps[feature]:
+        return (f"{feature}: not available on {backend.name} ({backend.arch}) "
+                f"hardware/SDK")
+    if backend.is_roadmap(feature):
+        return (f"{feature}: algorithmically expressible on {backend.name}, "
+                f"not implemented in the current codegen (roadmap)")
+    return f"{feature}: not implementable on {backend.name}"
+
+
 def can_implement_attention(backend: Backend, dtype: str, head_dim: int,
                             tile_m: int, tile_n: int, num_warps: int,
-                            is_causal: bool, varlen: bool = False,
-                            paged_kv: bool = False) -> Tuple[bool, str]:
-    """FA4-style can_implement gate, evaluated against backend traits."""
+                            is_causal: bool = False, varlen: bool = False,
+                            paged_kv: bool = False,
+                            requested_features: Sequence[str] = ()) -> Tuple[bool, str]:
+    """FA4-style can_implement gate, evaluated against backend traits.
+
+    Returns ``(ok, reason)``.  Acceptance reflects what the DSL can actually
+    build today: hardware capability flags document the ISA delta, but a
+    feature is only accepted when the backend's current codegen emits it
+    (``Backend.codegen_features``).  Algorithmic roadmap features (varlen,
+    paged KV, dropout, ...) are rejected with the roadmap reason instead of
+    being silently accepted.
+    """
     if dtype.lower() not in backend.supported_dtypes:
-        return False, f"dtype {dtype} unsupported by {backend.name}"
+        return False, (f"dtype {dtype} unsupported by {backend.name} "
+                       f"(supported: {backend.supported_dtypes})")
+    # input dtype must have an fp32-accumulate MMA atom (storage dtype alone
+    # is not enough: e.g. fp32/fp8 have no MMA atom on Mars GPUs)
+    try:
+        backend.mma_atom(dtype, "float32")
+    except BackendFeatureError:
+        return False, (f"dtype {dtype}: no fp32-accumulate MMA atom on "
+                       f"{backend.name} (MMA inputs: fp16/bf16)")
     if head_dim % 16 != 0:
-        return False, "head_dim must be multiple of 16 (MMA K granularity)"
-    if tile_n % 16 != 0 or tile_m % 16 != 0:
-        return False, "tile sizes must be multiples of 16"
+        return False, (f"head_dim {head_dim} must be a multiple of 16 "
+                       f"(MMA K granularity)")
+    if tile_m % 16 != 0 or tile_n % 16 != 0:
+        return False, "tile sizes must be multiples of 16 (MMA M/N granularity)"
     if num_warps * backend.warp_size > backend.max_threads_per_block:
-        return False, "too many threads for block"
+        return False, (f"{num_warps} warps x {backend.warp_size} lanes exceeds "
+                       f"{backend.max_threads_per_block} threads/block")
+    if tile_m != 16 * num_warps:
+        return False, (f"tile_m must equal 16*num_warps (TiledMMA M-atom "
+                       f"layout; got tile_m={tile_m}, num_warps={num_warps})")
     # smem budget: Q + K + V(+P) tiles, fp16
     smem_est = 2 * (tile_m * head_dim + 2 * tile_n * head_dim + tile_m * tile_n)
     if smem_est > backend.max_smem_bytes:
         return False, f"smem estimate {smem_est}B > {backend.max_smem_bytes}B"
-    if is_causal:
-        backend.require("causal") if not backend.can_implement("causal") else None
+    if is_causal and not backend.can_implement("causal"):
+        return False, _unsupported_reason(backend, "causal")
     if varlen and not backend.can_implement("varlen"):
-        return False, "varlen not implementable on this backend"
+        return False, _unsupported_reason(backend, "varlen")
     if paged_kv and not backend.can_implement("paged_kv"):
-        return False, "paged_kv not implementable on this backend"
+        return False, _unsupported_reason(backend, "paged_kv")
+    for feat in requested_features:
+        if not backend.can_implement(feat):
+            return False, _unsupported_reason(backend, feat)
     return True, "ok"

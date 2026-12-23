@@ -29,10 +29,10 @@ from .dsl import DType, KernelSpec, TiledCopySpec, TiledMMASpec, Tensor, \
 from .codegen import emit_attention_fwd_cu, emit_gemm_nt_cu
 from .runtime import (CompileError, LocalMarsRuntime, MarsCompileConfig,
                       RemoteMarsRuntime, compile_local, load_launcher)
-from .kernels import (AttentionForward, CompiledKernel, GemmNT,
-                      GemmNTHandle)
+from .kernels import (AttentionForward, AttentionForwardHandle, CompiledKernel,
+                      GemmNT, GemmNTHandle)
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "Backend", "MarsBackend", "NvidiaCuteBackend", "get_backend",
@@ -42,5 +42,6 @@ __all__ = [
     "emit_gemm_nt_cu", "emit_attention_fwd_cu",
     "MarsCompileConfig", "LocalMarsRuntime", "RemoteMarsRuntime",
     "compile_local", "load_launcher",
-    "GemmNT", "GemmNTHandle", "AttentionForward", "CompiledKernel",
+    "GemmNT", "GemmNTHandle", "AttentionForward", "AttentionForwardHandle",
+    "CompiledKernel",
 ]

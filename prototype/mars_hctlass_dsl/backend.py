@@ -71,7 +71,7 @@ class Backend:
     max_threads_per_block: int = 0
     sm_count: int = 0
 
-    # --- feature flags (queried by can_implement gates) ---
+    # --- hardware feature flags (ISA delta; reported by capabilities()) ---
     has_tma: bool = False
     has_wgmma: bool = False
     has_mbarrier: bool = False
@@ -79,6 +79,19 @@ class Backend:
     has_cp_async: bool = False
     has_pdl: bool = False
     has_fp8: bool = False
+
+    # --- DSL codegen acceptance gate ---
+    # Features the *current* codegen path can actually emit for this backend.
+    # can_implement() accepts exactly these.  Hardware capability flags above
+    # document the ISA delta but do not imply DSL support (e.g. the Nvidia
+    # reference stub has wgmma in hardware but ships no codegen here).
+    codegen_features: Tuple[str, ...] = ()
+
+    # Algorithmic concepts that may be expressible on this hardware but are
+    # not implemented in the current codegen.  Planning/documentation only:
+    # rejected by can_implement/require with a roadmap reason instead of
+    # being silently accepted.
+    roadmap_features: Tuple[str, ...] = ()
 
     # --- pipeline models this backend can express ---
     pipeline_kinds: Tuple[str, ...] = ()
@@ -96,10 +109,19 @@ class Backend:
     def require(self, feature: str) -> None:
         """Gate: raise BackendFeatureError if `feature` is unavailable."""
         if not self.can_implement(feature):
+            hint = ""
+            if self.is_roadmap(feature):
+                hint = (" [roadmap: algorithmically expressible on this "
+                        "backend, not implemented in the current codegen]")
             raise BackendFeatureError(
                 f"backend '{self.name}' ({self.arch}) does not support '{feature}' "
-                f"(available: {sorted(self.capabilities())})"
+                f"(codegen-supported: {sorted(self.codegen_features)}; "
+                f"hardware caps: {self.capabilities()}){hint}"
             )
+
+    def is_roadmap(self, feature: str) -> bool:
+        """True if `feature` is planned/algorithmic but not yet codegen'd."""
+        return feature in self.roadmap_features
 
     def capabilities(self) -> Dict[str, bool]:
         return {
@@ -113,7 +135,12 @@ class Backend:
         }
 
     def can_implement(self, feature: str) -> bool:
-        return self.capabilities().get(feature, False)
+        """True iff the current DSL codegen can emit `feature` on this backend.
+
+        Hardware flags (capabilities()) document the ISA delta; acceptance
+        requires the feature to be in codegen_features.
+        """
+        return feature in self.codegen_features
 
     def mma_atom(self, dtype_in: str, dtype_acc: str = "float32") -> MmaAtomSpec:
         key = (dtype_in.lower(), dtype_acc.lower())
@@ -143,9 +170,23 @@ class MarsBackend(Backend):
     No wgmma / TMA / cluster / mbarrier / PDL; cp.async is a synchronous stub
     (hctlass: "not support cp_async now"), so the pipeline model is
     smem-multistage + __syncthreads (+ register prefetch), i.e. FA2-class.
+
+    DSL codegen today emits: NT-GEMM (dense) and attention forward
+    (dense + causal).  Algorithmic features beyond that (varlen, paged KV,
+    dropout, ...) are roadmap items: rejected with a reason, never silently
+    accepted.
     """
 
     name = "mars-hctlass"
+
+    # features the current codegen path emits (acceptance gate)
+    codegen_features: Tuple[str, ...] = ("dense", "causal")
+
+    # algorithmic concepts the FA-style algorithm could express on htcore
+    # (planning only).  roadmap_features is derived below = ALGORITHMIC_FEATURES
+    # minus codegen_features (class-body genexps can't see class names).
+    ALGORITHMIC_FEATURES = ("causal", "local", "varlen", "paged_kv", "dropout",
+                            "softcap", "pack_gqa", "split_kv")
 
     def __init__(self, arch: str = "htcore1000"):
         if arch not in ("htcore1000", "htcore1500"):
@@ -180,15 +221,13 @@ class MarsBackend(Backend):
                 row_reduce_shuffles=(48, 32, 16)),
             ("bfloat16", "float32"): MmaAtomSpec(
                 name=f"{hpcc}_F32BF16BF16F32", shape=(16, 16, 16),
-                elem_a="hpcc_bfloat16", elem_b="hpcc_bfloat16", elem_acc="float",
+                elem_a="hctlass::bfloat16_t", elem_b="hctlass::bfloat16_t",
+                elem_acc="float",
                 warp_size=64, frag_a_vals=4, frag_b_vals=4, frag_c_vals=4,
                 row_reduce_shuffles=(48, 32, 16)),
-            ("float16", "float16"): MmaAtomSpec(  # K=32 variant (f16 accum not prototyped)
-                name="HPCC_16x16x32_F32F16F16F32", shape=(16, 16, 32),
-                elem_a="hctlass::half_t", elem_b="hctlass::half_t", elem_acc="float",
-                warp_size=64, frag_a_vals=8, frag_b_vals=8, frag_c_vals=4,
-                row_reduce_shuffles=(48, 32, 16)),
         }
+        # NOTE: the SDK also exposes K=32 atoms (HPCC_16x16x32_F32F16F16F32 /
+        # _F32BF16BF16F32); not wired into codegen (roadmap).
         # 128-bit (8 x fp16) gmem loads; 64-bit (4 x fp16) smem loads — the
         # exact atoms the proven flash-attention-mars kernels use.
         for dt, ct in (("float16", "hctlass::half_t"), ("bfloat16", "hpcc_bfloat16")):
@@ -197,17 +236,10 @@ class MarsBackend(Backend):
         self.copy_atom_gmem["float32"] = "Copy_Atom<UniversalCopy<uint128_t>, float>"
         self.copy_atom_smem["float32"] = "Copy_Atom<UniversalCopy<uint64_t>, float>"
 
-    def can_implement(self, feature: str) -> bool:
-        return self.capabilities().get(feature, False)
-
-    # FA2-class algorithmic features ARE expressible (unlike HW features):
-    ALGORITHMIC_FEATURES = ("causal", "local", "varlen", "paged_kv", "dropout",
-                            "softcap", "pack_gqa", "split_kv")
-
-    def can_implement(self, feature: str) -> bool:  # type: ignore[no-redef]
-        if feature in self.ALGORITHMIC_FEATURES:
-            return True
-        return self.capabilities().get(feature, False)
+# roadmap = algorithmic features not covered by the current codegen
+MarsBackend.roadmap_features = tuple(
+    f for f in MarsBackend.ALGORITHMIC_FEATURES
+    if f not in MarsBackend.codegen_features)
 
 
 class NvidiaCuteBackend(Backend):
@@ -217,7 +249,14 @@ class NvidiaCuteBackend(Backend):
     barriers; SM90 adds wgmma+TMA+mbarrier+clusters.  Kernel code written
     against Backend traits can in principle target both; on Mars only the
     SM80-shaped (FA2-class) subset survives.
+
+    The stub documents the ISA delta via capabilities(); it ships no codegen,
+    so can_implement() (the codegen acceptance gate) is empty by design.
     """
+
+    # reference stub: no codegen path here (see docs/API_COVERAGE.md)
+    codegen_features: Tuple[str, ...] = ()
+    roadmap_features: Tuple[str, ...] = ()
 
     def __init__(self, arch: str = "sm90"):
         self.arch = arch

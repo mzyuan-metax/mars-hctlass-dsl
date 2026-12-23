@@ -18,7 +18,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mars_hctlass_dsl import (AttentionForward, Backend, BackendFeatureError,
-                              GemmNT, MarsBackend)
+                              GemmNT, MarsBackend, can_implement_attention)
 from mars_hctlass_dsl.runtime import LocalMarsRuntime, MarsCompileConfig
 
 # header roots: SDK cute/hctlass (preferred) — fall back to vendored FA2 tree
@@ -48,17 +48,58 @@ def main():
     print(f"backend: {be.name}/{be.arch}  warp={be.warp_size} "
           f"smem={be.max_smem_bytes}B caps={be.capabilities()}")
 
-    # --- feature gates: FA4 SM90 requests must be rejected on Mars ---
-    for feat in ("tma", "wgmma", "mbarrier", "cluster"):
+    # --- feature gates: FA4 SM90 hardware requests must be rejected on Mars ---
+    for feat in ("tma", "wgmma", "mbarrier", "cluster", "cp_async", "pdl", "fp8"):
         try:
             be.require(feat)
             print(f"  UNEXPECTED: {feat} accepted!"); return 1
         except BackendFeatureError:
             print(f"  gate OK: '{feat}' rejected (BackendFeatureError)")
-    # algorithmic features must be accepted
-    for feat in ("causal", "varlen", "paged_kv"):
+    # causal is in the current codegen (dense+causal); accepted
+    for feat in ("dense", "causal"):
         be.require(feat)
-    print("  gate OK: 'causal/varlen/paged_kv' accepted (algorithmic)")
+    print("  gate OK: 'dense/causal' accepted (current codegen)")
+    # algorithmic roadmap features must be rejected WITH a roadmap reason
+    for feat in ("varlen", "paged_kv", "dropout", "softcap", "pack_gqa", "split_kv"):
+        try:
+            be.require(feat)
+            print(f"  UNEXPECTED: {feat} accepted!"); return 1
+        except BackendFeatureError as e:
+            assert "roadmap" in str(e), f"missing roadmap reason for {feat}"
+            print(f"  gate OK: '{feat}' rejected (roadmap reason present)")
+
+    # --- can_implement_attention negative/positive matrix ---
+    print("  can_implement_attention:")
+    ci_cases = [
+        ("baseline fp16 D64", dict(dtype="float16", head_dim=64, tile_m=64,
+                                   tile_n=64, num_warps=4), True),
+        ("fp8 dtype", dict(dtype="float8_e4m3", head_dim=64, tile_m=64,
+                           tile_n=64, num_warps=4), False),
+        ("head_dim=40", dict(dtype="float16", head_dim=40, tile_m=64,
+                             tile_n=64, num_warps=4), False),
+        ("tile_m=48", dict(dtype="float16", head_dim=64, tile_m=48,
+                           tile_n=64, num_warps=4), False),
+        ("tile_m!=16*warps", dict(dtype="float16", head_dim=64, tile_m=128,
+                                  tile_n=64, num_warps=4), False),
+        ("17 warps", dict(dtype="float16", head_dim=64, tile_m=64, tile_n=64,
+                          num_warps=17), False),
+        ("varlen", dict(dtype="float16", head_dim=64, tile_m=64, tile_n=64,
+                        num_warps=4, varlen=True), False),
+        ("paged_kv", dict(dtype="float16", head_dim=64, tile_m=64, tile_n=64,
+                          num_warps=4, paged_kv=True), False),
+        ("tma request", dict(dtype="float16", head_dim=64, tile_m=64,
+                             tile_n=64, num_warps=4,
+                             requested_features=("tma",)), False),
+        ("causal request", dict(dtype="float16", head_dim=64, tile_m=64,
+                                tile_n=64, num_warps=4, is_causal=True,
+                                requested_features=("causal",)), True),
+    ]
+    for label, kw, expect_ok in ci_cases:
+        ok, why = can_implement_attention(be, **kw)
+        status = "OK" if ok == expect_ok else "UNEXPECTED"
+        print(f"    {label}: ok={ok} ({why}) {status}")
+        if ok != expect_ok:
+            return 1
 
     rt = LocalMarsRuntime(MarsCompileConfig(include_dirs=pick_include_dirs()))
     print(f"include dirs: {rt.cfg.include_dirs}")
@@ -66,46 +107,55 @@ def main():
     os.makedirs(work, exist_ok=True)
     rt.workdir = work
 
-    # ---------------- GEMM through the DSL ----------------
+    # ---------------- GEMM through the DSL (fp16 + bf16) ----------------
     print("\n== GEMM (DSL) ==")
-    gemm_spec = GemmNT(backend=be, tile_m=64, tile_n=64, tile_k=32, num_warps=4,
-                       dtype="float16")
-    g = gemm_spec.build(rt, prefix="dg_")
-    print(f"  built: {g.so_path}  meta={g.meta}")
-    torch.manual_seed(0)
-    M = N = K = 128
-    A = torch.randn(M, K, device="cuda", dtype=torch.float16)
-    B = torch.randn(N, K, device="cuda", dtype=torch.float16)
-    C = g(A, B)
-    ref = A.float() @ B.float().T
-    dgemm = (C.float() - ref).abs().max().item()
-    print(f"  M{M} N{N} K{K}: max|diff|={dgemm:.4e} {'PASS' if dgemm < 5e-2 else 'FAIL'}")
+    results = []
+    for dtype, tdtype in (("float16", torch.float16), ("bfloat16", torch.bfloat16)):
+        gemm_spec = GemmNT(backend=be, tile_m=64, tile_n=64, tile_k=32, num_warps=4,
+                           dtype=dtype)
+        g = gemm_spec.build(rt, prefix=("dg16_" if dtype == "float16" else "dgbf_"))
+        print(f"  built[{dtype}]: {g.so_path}  meta={g.meta}")
+        torch.manual_seed(0)
+        M = N = K = 128
+        A = torch.randn(M, K, device="cuda", dtype=tdtype)
+        B = torch.randn(N, K, device="cuda", dtype=tdtype)
+        C = g(A, B)
+        ref = A.float() @ B.float().T
+        dgemm = (C.float() - ref).abs().max().item()
+        rel = dgemm / max(ref.abs().max().item(), 1e-6)
+        # bf16 has an 8-bit mantissa: output rounding is ~2^-8 relative, so
+        # the fp16-style absolute bound is too tight — use relative error.
+        ok = (dgemm < 5e-2) if dtype == "float16" else (rel < 2e-2)
+        results.append(ok)
+        print(f"  {dtype} M{M} N{N} K{K}: max|diff|={dgemm:.4e} rel={rel:.4e} "
+              f"{'PASS' if ok else 'FAIL'}")
 
     # ---------------- Attention forward through the DSL ----------------
     print("\n== Attention forward (DSL) ==")
-    results = [dgemm < 5e-2]
-    for causal in (False, True):
-        spec = AttentionForward(backend=be, head_dim=64, tile_m=64, tile_n=64,
-                                num_warps=4, dtype="float16", is_causal=causal)
-        h = spec.build(rt, prefix=("da_c_" if causal else "da_"))
-        print(f"  built: {h.so_path}  meta={h.meta}")
-        for (Bb, H, S) in [(1, 1, 64), (1, 2, 128), (2, 2, 192), (1, 4, 256)]:
-            torch.manual_seed(0)
-            Q = torch.randn(Bb, H, S, 64, device="cuda", dtype=torch.float16)
-            Kk = torch.randn(Bb, H, S, 64, device="cuda", dtype=torch.float16)
-            Vv = torch.randn(Bb, H, S, 64, device="cuda", dtype=torch.float16)
-            O = h(Q, Kk, Vv)
-            qf, kf, vf = Q.float(), Kk.float(), Vv.float()
-            sc = qf @ kf.transpose(-1, -2) / math.sqrt(64)
-            if causal:
-                m = torch.triu(torch.ones(S, S, device="cuda", dtype=torch.bool), 1)
-                sc = sc.masked_fill(m, float("-inf"))
-            ref = torch.softmax(sc, -1) @ vf
-            d = (O.float() - ref).abs().max().item()
-            ok = d < 2e-2
-            results.append(ok)
-            print(f"  B{Bb} H{H} S{S} causal={causal}: max|diff|={d:.4e} "
-                  f"{'PASS' if ok else 'FAIL'}")
+    for dtype, tdtype in (("float16", torch.float16), ("bfloat16", torch.bfloat16)):
+        pfx = "da16" if dtype == "float16" else "dabf"
+        for causal in (False, True):
+            spec = AttentionForward(backend=be, head_dim=64, tile_m=64, tile_n=64,
+                                    num_warps=4, dtype=dtype, is_causal=causal)
+            h = spec.build(rt, prefix=(f"{pfx}_c_" if causal else f"{pfx}_"))
+            print(f"  built[{dtype} causal={causal}]: {h.so_path}  meta={h.meta}")
+            for (Bb, H, S) in [(1, 1, 64), (1, 2, 128), (2, 2, 192), (1, 4, 256)]:
+                torch.manual_seed(0)
+                Q = torch.randn(Bb, H, S, 64, device="cuda", dtype=tdtype)
+                Kk = torch.randn(Bb, H, S, 64, device="cuda", dtype=tdtype)
+                Vv = torch.randn(Bb, H, S, 64, device="cuda", dtype=tdtype)
+                O = h(Q, Kk, Vv)
+                qf, kf, vf = Q.float(), Kk.float(), Vv.float()
+                sc = qf @ kf.transpose(-1, -2) / math.sqrt(64)
+                if causal:
+                    m = torch.triu(torch.ones(S, S, device="cuda", dtype=torch.bool), 1)
+                    sc = sc.masked_fill(m, float("-inf"))
+                ref = torch.softmax(sc, -1) @ vf
+                d = (O.float() - ref).abs().max().item()
+                ok = d < 2e-2
+                results.append(ok)
+                print(f"  {dtype} B{Bb} H{H} S{S} causal={causal}: max|diff|={d:.4e} "
+                      f"{'PASS' if ok else 'FAIL'}")
 
     n = sum(results)
     print(f"\n{n}/{len(results)} DSL pipeline checks PASS")

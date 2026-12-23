@@ -9,14 +9,19 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Tuple
 
 from ..backend import Backend, BackendFeatureError, get_backend
 from ..codegen import emit_attention_fwd_cu, emit_gemm_nt_cu
 from ..dsl import DType, KernelSpec, TiledMMASpec, can_implement_attention
 from ..runtime import LocalMarsRuntime, load_launcher
 
-__all__ = ["GemmNT", "AttentionForward", "CompiledKernel"]
+__all__ = ["GemmNT", "GemmNTHandle", "AttentionForward",
+           "AttentionForwardHandle", "CompiledKernel"]
+
+# element size / 128-bit-load width per input dtype (bytes; elems per load)
+_DTYPE_BYTES = {"float16": 2, "bfloat16": 2, "float32": 4}
+_DTYPE_ELEMS_PER_128BIT = {"float16": 8, "bfloat16": 8, "float32": 4}
 
 
 class CompiledKernel:
@@ -38,6 +43,11 @@ class GemmNT(KernelSpec):
 
     The 'hello world' of the DSL: exercises TiledMMA + gmem/smem tiled copies
     + cute::gemm + hand-coded C-fragment epilogue through the backend traits.
+
+    Config space of the current codegen (see docs/API_COVERAGE.md):
+    ``tile_m == tile_n == 16*num_warps`` and ``tile_k == 32`` for 16-bit
+    dtypes (TiledMMA M-band layout + gmem tiled-copy exact-tiling invariant);
+    anything else raises BackendFeatureError instead of miscompiling.
     """
 
     tile_m: int = 64
@@ -48,17 +58,33 @@ class GemmNT(KernelSpec):
 
     def __post_init__(self):
         super().__post_init__()
+        # dtype must have an fp32-accumulate MMA atom on this backend
+        # (raises BackendFeatureError otherwise, e.g. fp8 / fp32 inputs)
+        self.backend.mma_atom(self.dtype, "float32")
+        eb = _DTYPE_BYTES.get(self.dtype.lower(), 2)
         self.config = {
             "dtype": self.dtype,
             "num_threads": self.num_warps * self.backend.warp_size,
-            "smem_bytes": 2 * self.tile_m * self.tile_k * 2,  # approx (A+B tiles)
+            "smem_bytes": (self.tile_m + self.tile_n) * self.tile_k * eb,
         }
         self.validate()
-        # backend tile gates
+        # tile gates for the current codegen (TiledMMA M-band layout +
+        # gmem tiled-copy exact tiling; see docs/API_COVERAGE.md §gates)
         if self.tile_k % 16 != 0:
             raise BackendFeatureError("tile_k must be multiple of 16")
-        if self.tile_m % (16 * self.num_warps) != 0:
-            raise BackendFeatureError("tile_m must be multiple of 16*num_warps")
+        if self.tile_m != 16 * self.num_warps:
+            raise BackendFeatureError(
+                f"tile_m must equal 16*num_warps (TiledMMA M-atom layout; "
+                f"got tile_m={self.tile_m}, num_warps={self.num_warps})")
+        elems_per_load = _DTYPE_ELEMS_PER_128BIT.get(self.dtype.lower(), 8)
+        rows = (self.num_warps * self.backend.warp_size * elems_per_load) // self.tile_k
+        if rows != self.tile_m or rows != self.tile_n:
+            raise BackendFeatureError(
+                f"tile geometry not expressible by the current gmem tiled "
+                f"copy: row coverage {rows} != tile_m={self.tile_m} / "
+                f"tile_n={self.tile_n} (need tile_m == tile_n == "
+                f"num_warps*warp_size*{elems_per_load}/tile_k; rectangular "
+                f"tiles / other K steps are roadmap)")
 
     def build(self, runtime: LocalMarsRuntime, prefix: str = "mhd_g_") -> "GemmNTHandle":
         cu = emit_gemm_nt_cu(self.backend, self.dtype, self.tile_m, self.tile_n,
@@ -103,6 +129,11 @@ class AttentionForward(KernelSpec):
     tile_n, num_threads/warps, is_causal) with Mars-appropriate limits.
     FA4 SM90-only features (TMA/wgmma/cluster/mbarrier) are rejected by the
     backend gates, not silently dropped.
+
+    Config space of the current codegen: ``tile_m == 16*num_warps`` (one
+    16-row M-band per warp), ``tile_n``/``head_dim`` any multiple of 16 that
+    fits the smem budget; ``requested_features`` lets callers probe extra
+    backend features (each unavailable one raises BackendFeatureError).
     """
 
     head_dim: int = 64
@@ -111,12 +142,14 @@ class AttentionForward(KernelSpec):
     num_warps: int = 4
     dtype: str = DType.Float16
     is_causal: bool = False
+    requested_features: Tuple[str, ...] = ()
 
     def __post_init__(self):
         super().__post_init__()
         ok, why = can_implement_attention(
             self.backend, self.dtype, self.head_dim,
-            self.tile_m, self.tile_n, self.num_warps, self.is_causal)
+            self.tile_m, self.tile_n, self.num_warps, self.is_causal,
+            requested_features=self.requested_features)
         if not ok:
             raise BackendFeatureError(f"AttentionForward not implementable: {why}")
         # smem: Q + K + P + VT tiles
