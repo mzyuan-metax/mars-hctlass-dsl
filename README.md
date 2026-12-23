@@ -126,16 +126,22 @@ python3 prototype/bench_dsl.py --bf16
 #   RemoteMarsRuntime(host=..., ...)  # host 由调用方或 MARS_HOST 提供
 ```
 
-**性能总结**（真机实测，方法与逐项数据见
-[mars/reports/PERFORMANCE.md](mars/reports/PERFORMANCE.md)）：
-GEMM 最佳 **21.9 TFLOPS**（fp16）/ **22.1**（bf16），4096³、128×128×32/8w——为 MMA
-峰值的 9.2%；attention D=64 最佳 **3.5–3.6 TFLOPS**（非 causal）。DSL codegen 相对
-手写 kernel ±3%（开销 ≈ 0）。当前为正确性优先的 v1 基线；attention 的 FA2 级
-30–50% 区间是 P2 流水优化的目标，非当前实测。
+**性能总结**（真机实测）：
 
-同栈注意力算子性能参照（FA2/FA3 在 Mars GPU 的实测基准，供本 DSL 目标区间对照）：
-[前向速度 vs 序列长度](mars/reports/charts/attn_forward_vs_seqlen.svg) ·
-[跨实现峰值对比](mars/reports/charts/attn_peak_comparison.svg) ·
+**总图（跨实现峰值对比）**——同栈注意力算子峰值 TFLOPS 参照，供本 DSL 目标区间对照：
+
+![attn_peak_comparison](mars/reports/charts/attn_peak_comparison.svg)
+
+1. **DSL GEMM 最佳 21.9 TFLOPS**（fp16）/ **22.1**（bf16），4096³、128×128×32/8w
+   ——为 MMA 峰值 239 的 **9.2%**（hcBLAS 同形状 192–195）
+2. **DSL attention D=64 最佳 3.5–3.6 TFLOPS**（非 causal）——v1 正确性优先基线
+3. **DSL codegen 相对手写 kernel ±3%**（codegen 开销 ≈ 0）
+4. **FA4 子包最佳 7.79 TFLOPS**（B1 H8 S2048 D64 dense fp16）；真卡 **47/47 PASS**
+5. **FA2 级 30–50% 区间**是 P2 流水优化目标，非当前实测（不夸大）
+
+方法与逐项数据：[mars/reports/PERFORMANCE.md](mars/reports/PERFORMANCE.md) ·
+[mars/reports/FA4_PERFORMANCE.md](mars/reports/FA4_PERFORMANCE.md)。
+更多图表：[前向速度 vs 序列长度](mars/reports/charts/attn_forward_vs_seqlen.svg) ·
 [FA3 版本对比](mars/reports/charts/fa3_versions_comparison.svg)。
 
 ## 8. Requirements
