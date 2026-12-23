@@ -158,7 +158,7 @@ kernel 规格层   KernelSpec.validate()      dtype/smem/线程/requested_featur
 
 ### 3.5 Op 映射速览（CuTeDSL 概念 → hctlass/Mars）
 
-完整 19 项映射表见 [DESIGN.md §5.2](../DESIGN.md)；能力损失核算见 §5.3。速览：
+完整 19 项映射表见 [DESIGN.md §5.2](../../DESIGN.md)；能力损失核算见 §5.3。速览：
 
 | 类别 | 条目 | Mars  fate |
 |---|---|---|
