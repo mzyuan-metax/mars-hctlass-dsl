@@ -327,7 +327,7 @@ execution model) onto mars-hctlass-dsl:
 
 ## 7. Prototype status (Mars-validated)
 
-Location: `cute-dsl-work/prototype/` (this dir). Layout:
+Location: `prototype/` (this repo). Layout:
 
 - `mars_kernel_tests/gemm_v1.cpp` — hand-written NT-GEMM reference (the codegen target).
 - `mars_kernel_tests/attn_fwd_v1.cpp` — minimal attention forward (D=64, 64×64 tiles,
@@ -363,17 +363,22 @@ Results so far:
   fixed to tile-local rows. The codegen attention loop is byte-identical (modulo dbg)
   to the hand-written kernel. **Full-matrix confirmation complete** (multi-block,
   causal + non-causal, all PASS) after the GPU driver context was reset.
-- **DSL package (`mars_hctlass_dsl/`)**: implemented — backend trait layer
-  (MarsBackend/NvidiaCuteBackend, MmaAtomSpec catalog, feature gates verified:
-  TMA/wgmma/mbarrier/cluster/cp_async rejected, causal/varlen accepted), CuTeDSL-
-  flavored spec surface (Tensor/TiledMMASpec/KernelSpec/can_implement_attention),
-  C++ codegen (emits the validated kernel bodies parameterized by backend/tiles),
-  runtime (local htcc compile + ctypes/torch bridge; remote ssh compile/run mode).
-  Codegen output locally verified to contain all validated idioms (HPCC atom via
-  typedef, TiledMMA, partition_fragment_*, make_tiled_copy_*, retile_D, cute::gemm,
-  quad reductions, row_max writeback, hcStream_t launchers). End-to-end DSL run
-  (demo_dsl.py: gates → codegen → htcc → GPU → torch compare) staged, pending the
-  same GPU 1 availability.
+- **DSL package (`mars_hctlass_dsl/`)**: complete and end-to-end validated on Mars
+  (`demo_dsl.py`: **18/18**). Backend trait layer with two-tier gates — hardware
+  `capabilities()` (ISA delta) vs codegen acceptance `codegen_features` — :
+  TMA/wgmma/mbarrier/cluster/cp_async/PDL/fp8 rejected, `dense`/`causal` accepted,
+  varlen/paged_kv/dropout/softcap/pack_gqa/split_kv/local rejected *with roadmap
+  reasons* (never silently accepted). The e2e bring-up caught three real codegen
+  bugs that static inspection had missed (fixed): (1) traits structs exposed tile
+  geometry only as template params (unreachable via `Traits::kBlockM` etc.),
+  (2) a const-float + device-`memcpy` scale round-trip (now a plain float kernel
+  param), (3) a self-referential `smem_thr_copy_P` initializer. Validated through
+  the DSL: GEMM fp16+bf16 (64×64×32/4w, M128³) and attention fp16+bf16 (D=64,
+  S=64–256, causal+non-causal, ≤2e-2 vs fp32); extended configs
+  (`test_dsl_configs.py`, **12/12**): GEMM 128×128×32/8w, attention D=128,
+  BN=128, BM=128/8w. Gate suite `test_gates.py`: **105/105** (local + Mars).
+  API coverage: `docs/API_COVERAGE.md`; measured performance:
+  `docs/PERFORMANCE.md`.
 
 ---
 
@@ -382,8 +387,8 @@ Results so far:
 | phase | scope | exit criteria |
 |---|---|---|
 | **P0 (done)** | hand-written reference kernels (GEMM, attn D=64) + htcc build + torch harness | GEMM 6/6; attn multi-block green |
-| **P1** | `mars_hctlass_dsl` package: backend traits + codegen emitting the P0 kernels; DSL-level `can_implement` gates | GEMM+attn produced *through the DSL* match P0 bit-ish; feature gates raise on TMA/wgmma requests |
-| **P2** | attention v2: 2-stage smem KV ring + reg prefetch (`gemm_prefetch_lds` idiom); P→A byte-perm instead of smem round-trip; D=128; bf16; varlen + causal tail masking; LSE output | correctness matrix (causal×varlen×dtype×D) vs SDPA; perf ≥ FA2-Mars fwd at S≥1k |
+| **P1 (done)** | `mars_hctlass_dsl` package: backend traits + codegen emitting the P0 kernels; DSL-level `can_implement` gates | GEMM+attn produced *through the DSL* match P0; gates raise on TMA/wgmma requests — demo 18/18 + gates 105/105 on Mars |
+| **P2 (partial)** | done: D=128 + bf16 (extended configs 12/12). remaining: 2-stage smem KV ring + reg prefetch (`gemm_prefetch_lds` idiom); P→A byte-perm instead of smem round-trip; varlen + causal tail masking; LSE output; GEMM rectangular tiles / tail predication | correctness matrix (causal×varlen×dtype×D) vs SDPA; perf ≥ FA2-Mars fwd at S≥1k |
 | **P3** | FA4-API surface: `flash_attn_func`-compatible Python wrapper routing to DSL-compiled kernels; pack-GQA; paged KV; split-KV decode + combine kernel | drop-in for flash-attn-3-mars API subset; e2e vs厂商 wheel behavior |
 | **P4** (stretch) | MLIR-native path (reuse triton-mars/llvm-mars GPUToHPCC dialects) instead of C++ codegen; autotune tile configs; hcTlass `gemm` collective reuse | only if codegen ceiling (compile time, expressivity) binds |
 
