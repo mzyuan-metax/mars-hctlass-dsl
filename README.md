@@ -41,6 +41,16 @@ CuTeDSL 风格的 Python 接口表达 tile 级 GEMM / flash-attention kernel，�
 - **API 覆盖文档**：[mars/reports/API_COVERAGE.md](mars/reports/API_COVERAGE.md)——
   **24 个公开 API**（签名级说明 + 参数约束 + hctlass/cute 映射）；不支持清单含原因 +
   特性矩阵 + 能力门禁表。
+- **FA4 API 包 `fa4/`（真机验证）**：`flash_attn_4_mars` —— FlashAttention-4
+  公共 API（`flash_attn_func` / `flash_attn_varlen_func` / `flash_attn_qkvpacked_func` /
+  `flash_attn_combine`）在 Mars GPU 上的**独立 kernel 实现**（hctlass/cute + htcc，
+  不路由 FA2/厂商库）：fp16/bf16、D=64/128、causal（KV 块跳过）、滑窗、softcap、
+  GQA、LSE、varlen；P→A 寄存器重解释 + Q 常驻 + 向量化装载 + 2-stage KV 环预取。
+  真卡 **47/47 PASS**（dense/causal/tail/bf16/D128/LSE/window/softcap/GQA/cross/qkvpacked/
+  varlen/combine/gates）；性能最佳 **7.79 TFLOPS**（B1 H8 S2048 D64 dense fp16）。
+  详见 [fa4/README.md](fa4/README.md)、
+  [mars/reports/FA4_API_COVERAGE.md](mars/reports/FA4_API_COVERAGE.md)、
+  [mars/reports/FA4_PERFORMANCE.md](mars/reports/FA4_PERFORMANCE.md)。
 - 完整设计文档：CuTeDSL 管线分析、ROCm 后端模式、op 映射表（19 项）、能力损失核算、路线图。
 
 **能力边界（诚实声明）**：
@@ -65,6 +75,7 @@ CuTeDSL 风格的 Python 接口表达 tile 级 GEMM / flash-attention kernel，�
 |---|---|---|
 | 函数 API | 24/50 | [api-coverage.md](mars/reports/api-coverage.md) |
 | 算子 | 2/11 | [ops-coverage.md](mars/reports/ops-coverage.md) |
+| FA4 API 子包 | 见 FA4_API_COVERAGE（4 支持 API + 13 类门禁拒绝） | [FA4_API_COVERAGE.md](mars/reports/FA4_API_COVERAGE.md) |
 
 > 命令行参数 / 服务 API / Web 界面：不适用（DSL 库 + 原型，无对应形态）。
 > 不支持项与原因（硬件门控/roadmap/有意裁剪）见各清单文件与
