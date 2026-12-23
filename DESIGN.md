@@ -377,8 +377,8 @@ Results so far:
   S=64–256, causal+non-causal, ≤2e-2 vs fp32); extended configs
   (`test_dsl_configs.py`, **12/12**): GEMM 128×128×32/8w, attention D=128,
   BN=128, BM=128/8w. Gate suite `test_gates.py`: **105/105** (local + Mars).
-  API coverage: `docs/API_COVERAGE.md`; measured performance:
-  `docs/PERFORMANCE.md`.
+  API coverage: `mars/reports/API_COVERAGE.md`; measured performance:
+  `mars/reports/PERFORMANCE.md`.
 
 ---
 

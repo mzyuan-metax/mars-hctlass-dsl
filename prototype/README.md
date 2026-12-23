@@ -75,7 +75,7 @@ CUDA_VISIBLE_DEVICES=1 $FA_VENV/bin/python demo_dsl.py
 - head_dim: multiples of 16 (D=64 and D=128 validated; smem-budget permitting).
 - varlen / paged-KV / dropout / softcap / pack-GQA / split-KV / local-window /
   LSE / backward: **not implemented** — the gates reject them with roadmap reasons
-  (docs/API_COVERAGE.md §3.2), they are never silently accepted.
+  (mars/reports/API_COVERAGE.md §3.2), they are never silently accepted.
 - GEMM tiles: current codegen requires `tile_m == tile_n == 16*num_warps`,
   `tile_k == 32` (gmem-copy exact tiling) and M/N/K multiple-of-tile (no tail
   predication); rectangular tiles / other K steps / tail handling are roadmap.

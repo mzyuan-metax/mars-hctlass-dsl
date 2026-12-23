@@ -22,8 +22,8 @@ DSL (CuTeDSL 风格 Python)
 ```
 
 核心文件：`prototype/mars_hctlass_dsl/{backend,dsl,codegen,runtime}.py`。
-文档：[docs/API_COVERAGE.md](docs/API_COVERAGE.md)（API 覆盖 + 门禁表）、
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md)（真机性能实测）。
+文档：[mars/reports/API_COVERAGE.md](mars/reports/API_COVERAGE.md)（API 覆盖 + 门禁表）、
+[mars/reports/PERFORMANCE.md](mars/reports/PERFORMANCE.md)（真机性能实测）。
 
 ## 3. 构建 / 验证 / 验证状态
 
@@ -31,7 +31,9 @@ DSL (CuTeDSL 风格 Python)
 - 门禁套件（无需 GPU，任何机器可跑）：`prototype/mars_kernel_tests/test_gates.py`。
 - 真卡验证脚本：`prototype/mars_kernel_tests/{test_gemm_v1.py, test_attn_v1.py,
   test_dsl_configs.py, bench_v1.py}`；端到端：`prototype/demo_dsl.py`；性能：
-  `prototype/bench_dsl.py`。
+  `prototype/bench_dsl.py`。测试代码副本在 `mars/tests/`（与 `prototype/mars_kernel_tests/`
+  同源，可复现入口）；移植新增统一目录 `mars/`（PROMPT.md / DEPS.md / reports/（含
+  charts/ 与五类覆盖清单）/ tests/ / scripts/）。
 - 验证状态（真卡，2026-12-23）：
   - 手写参考：tiled NT-GEMM **6/6 PASS**（vs fp32 torch，rel ~3e-4）；attention fwd
     D=64 causal+非 causal **全矩阵 8/8 PASS**（S=64–256 含多块，≤1e-3）。
@@ -43,7 +45,7 @@ DSL (CuTeDSL 风格 Python)
     （M256N256K384 ≤3.1e-2）；attention D=128（≤1.0e-3）、BN=128（≤8.8e-4）、
     BM=128/8w（≤7.4e-4）。
   - 门禁套件：**105/105 PASS**（本地 Python + Mars 各一遍）。
-  - 性能（`bench_dsl.py` / `bench_v1.py`，详见 docs/PERFORMANCE.md）：GEMM 最佳
+  - 性能（`bench_dsl.py` / `bench_v1.py`，详见 mars/reports/PERFORMANCE.md）：GEMM 最佳
     21.9（fp16）/22.1（bf16）TFLOPS @4096³（9.2% 峰值 239；hcBLAS 参考 192–195）；
     attention D=64 最佳 3.5–3.6 TFLOPS（1.5%）；DSL codegen vs 手写 ±3%（开销 ≈0）。
   - GPU 纪律：测试前 `ht-smi` 确认卡空闲（曾被邻居 tileops 任务占用 GPU 1 → 改用
@@ -86,9 +88,9 @@ max|diff|≈0.12 ≈ 1 ulp@|C|~32–47，绝对阈 5e-2 会误报 FAIL）。
 4. **varlen / paged_kv / dropout / softcap / pack_gqa / split_kv / local / LSE /
    backward 未实现**：门禁带 roadmap 原因拒绝（`BackendFeatureError` /
    `can_implement_attention` 返回 False+reason），绝不静默接受。完整清单与原因：
-   docs/API_COVERAGE.md §3。
+   mars/reports/API_COVERAGE.md §3。
 5. `RemoteMarsRuntime` 需调用方提供 host（或 `MARS_HOST` 环境变量）；不含任何硬编码端点。
-6. 共享机器性能测量有 run-to-run 波动（单次测量口径；非单调点已在 docs/PERFORMANCE.md
+6. 共享机器性能测量有 run-to-run 波动（单次测量口径；非单调点已在 mars/reports/PERFORMANCE.md
    标注）；正式调优对比须固定时钟 + 多轮中位数。
 
 ## 6. 相关技能
