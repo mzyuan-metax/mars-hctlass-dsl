@@ -145,6 +145,19 @@ max|diff|≈0.12 ≈ 1 ulp@|C|~32–47，绝对阈 5e-2 会误报 FAIL）。
 6. 共享机器性能测量有 run-to-run 波动（单次测量口径；非单调点已在 mars/reports/PERFORMANCE.md
    标注）；正式调优对比须固定时钟 + 多轮中位数。
 
+## 5A. 功能测试闭环与 runner 记录（§5A 规范，AGENTS 承载不写入 README）
+
+| 日期 | 场景 | 结论 | 说明与处理 |
+|---|---|---|---|
+| 2026-12-25 | 一键 runner 入库 + 真机终验 | **ALL PASS** | `bash mars/tests/run_all.sh`（GPU1 + flock + PYTHONPATH=prototype + 结构自检 + 参考 kernel 缺失时 htcc 自编译 + 测毕 ht-smi 复核）：gates 105/105 + configs 12/12 + GEMM 6/6 + attn 8/8 全 rc=0（dsl-mars-run 工作副本，fa-venv）。`DSL_SKIP_GPU=1` 仅门禁（无 GPU 机器） |
+| 2026-12-25 | 四态清单核验 | 在位 | `mars/reports/api-coverage.md`（24/50=48%）+ `ops-coverage.md`（2/11）+ API_COVERAGE.md 明细；分母口径头部声明 |
+| 2026-12-25 | README 中英双版 | 完成 | `README.md`（英文默认，概述上方 `[中文版](README_CN.md)`）+ `README_CN.md`（顶部 `[English](README.md)`），两版十节同口径 |
+
+- **Runner 使用注意**：`mars/tests/` 副本的 `..` 相对层级不含 prototype 包路径——
+  runner 已 export `PYTHONPATH=$REPO/prototype`；直跑单套件须自行带上。参考 kernel
+  `.so`（libgemm_v1.so / libattn_v1.so）由 runner 从 `prototype/mars_kernel_tests/`
+  源经 htcc 自编译（HTCC_TOOLCHAIN_PROGRAM_TIMEOUT=3，-I hctlass/include/hcr）。
+
 ## 6. 相关技能
 
 - `mars-hpcc-gpu-specs`：Mars GPU 规格与 MMA 能力矩阵（16×16×16、warp 64）。
